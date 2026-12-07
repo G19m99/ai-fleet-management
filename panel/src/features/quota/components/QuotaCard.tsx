@@ -172,7 +172,10 @@ export function QuotaCard(props: QuotaCardProps) {
         {rowLayout && routing && (
           <div className={styles.routingCell}>
             <RoutingStatusPill account={routing} now={now} />
-            <BonusResetBadge bonus={routing.bonus} now={now} />
+            <BonusResetBadge
+              bonus={entry.type === 'claude' ? { ...routing.bonus, clears: [] } : routing.bonus}
+              now={now}
+            />
           </div>
         )}
       </div>
@@ -267,6 +270,7 @@ export function QuotaCard(props: QuotaCardProps) {
           </button>
         </footer>
       )}
+      {claudeReset.picker}
     </article>
   );
 }

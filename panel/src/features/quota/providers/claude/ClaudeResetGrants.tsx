@@ -7,6 +7,7 @@ import { apiClient } from '@/services/api/client';
 import { resetRoutingCooldown } from '@/services/api/routingState';
 import {
   AnthropicResetGrantError,
+  type AnthropicResetGrant,
   type AnthropicResetGrantStatus,
 } from '@/services/api/claudeResetGrants';
 import type { AuthFileItem } from '@/types';
@@ -17,7 +18,8 @@ import {
   ResetGrantPreflightError,
   resetGrantFailureMessageKey,
 } from './resetGrantOperations';
-import { selectResetGrant } from './selectResetGrant';
+import { resetGrantDescription, resetGrantKind, resetGrantScope } from './resetGrantChoices';
+import { ClaudeResetGrantPicker } from './ClaudeResetGrantPicker';
 import { readResetGrantsForCard, scheduleResetGrantRead } from './resetGrantReads';
 
 /** Card-owned reads; the session-scoped journal owns spending and ambiguous retries. */
@@ -42,6 +44,11 @@ export function useClaudeResetGrants(
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
   const [reload, setReload] = useState(0);
+  const [pickerOpen, setPickerOpen] = useState(false);
+  const [pickerStatus, setPickerStatus] = useState<AnthropicResetGrantStatus | null>(null);
+  const [pickerMessage, setPickerMessage] = useState('');
+  const [reading, setReading] = useState(false);
+  const readSequence = useRef(0);
   const lock = useRef(false);
   const generation = useRef(0);
   useEffect(() => {
@@ -80,19 +87,31 @@ export function useClaudeResetGrants(
   const operation = resetGrantOperations.inspect(key);
   const pending = operation && !operation.code ? operation : undefined;
   const expired = Boolean(pending && now - pending.createdAt >= RETRY_WINDOW_MS);
-  // Without a status read the preflight in resetGrantOperations.run picks the grant.
-  const selected = pending?.grantId ?? (status ? selectResetGrant(status, now)?.id : undefined);
-  const blocked = disabled || !sessionActive || !authIndex || busy || expired;
-  const confirm = () => {
+  const blocked = disabled || !sessionActive || !authIndex || busy || reading || expired;
+  const confirmGrant = (grant?: AnthropicResetGrant) => {
     if (blocked || lock.current || !authIndex) return;
+    const selected = pending?.grantId ?? grant?.id;
+    if (!selected) return;
+    const label = pending
+      ? pending.grantLabel || pending.grantId
+      : grant!.label || t(`claude_reset.kind_${resetGrantKind(grant!)}`);
+    const scope = pending ? undefined : resetGrantScope(grant!);
     const version = generation.current;
     const current = () =>
       session === apiClient.getConnectionRevision() && version === generation.current;
     showConfirmation({
       title: t('claude_reset.title'),
-      message: t(pending ? 'claude_reset.retry_confirm' : 'claude_reset.confirm_text', {
-        name: file.name,
-      }),
+      message: pending ? (
+        <>
+          <p>{label}</p>
+          <p>{t('claude_reset.retry_confirm', { name: file.name })}</p>
+        </>
+      ) : (
+        <>
+          <p>{t('claude_reset.confirm_offer', { name: file.name, label })}</p>
+          <p>{resetGrantDescription(t, grant!)}</p>
+        </>
+      ),
       confirmText: t(pending ? 'claude_reset.retry' : 'claude_reset.confirm'),
       variant: 'primary',
       onConfirm: async () => {
@@ -104,15 +123,18 @@ export function useClaudeResetGrants(
         // nothing upstream, so it is not worth another rate-limited usage read.
         let claimed = false;
         try {
-          const answer = await resetGrantOperations.run(key, authIndex, selected);
+          const answer = await resetGrantOperations.run(key, authIndex, selected, scope);
           claimed = true;
           if (!current()) return;
           // The reset cleared the limits upstream, but the proxy still holds the
           // cooldown its earlier 429s set; drop it so routing uses the account again.
-          // A failure only means waiting for the cooldown to expire on its own.
-          if (!answer.unresolved && answer.code === 'reset') {
-            await resetRoutingCooldown(authIndex).catch(() => undefined);
+          // A local failure must not send the user back to spend another reset.
+          if (!answer.unresolved && (answer.code === 'reset' || answer.code === 'already_used')) {
+            await resetRoutingCooldown(authIndex).catch(() => {
+              if (current()) showNotification(t('claude_reset.cooldown_clear_failed'), 'error');
+            });
           }
+          if (!current()) return;
           showNotification(
             t(`claude_reset.${answer.unresolved ? 'unknown' : answer.code}`),
             !answer.unresolved && (answer.code === 'reset' || answer.code === 'already_used')
@@ -127,7 +149,9 @@ export function useClaudeResetGrants(
             t(
               unresolved && !unresolved.code
                 ? 'claude_reset.unknown'
-                : resetGrantFailureMessageKey(error),
+                : error instanceof ResetGrantPreflightError && error.reason === 'scope_changed'
+                  ? 'claude_reset.scope_changed'
+                  : resetGrantFailureMessageKey(error),
               {
                 code: error instanceof ResetGrantPreflightError ? error.reason : '',
               }
@@ -145,13 +169,71 @@ export function useClaudeResetGrants(
       },
     });
   };
+
+  const closePicker = () => {
+    readSequence.current += 1;
+    setPickerOpen(false);
+    setReading(false);
+  };
+  // Lazy discovery: opening the picker reads offers, but can never spend one.
+  const confirm = async () => {
+    if (blocked || lock.current || !authIndex) return;
+    if (pending) {
+      confirmGrant();
+      return;
+    }
+    const sequence = ++readSequence.current;
+    const version = generation.current;
+    const current = () =>
+      sequence === readSequence.current &&
+      version === generation.current &&
+      session === apiClient.getConnectionRevision();
+    setPickerOpen(true);
+    setPickerStatus(null);
+    setPickerMessage('');
+    setReading(true);
+    try {
+      const result = await readResetGrantsForCard(authIndex);
+      if (current()) {
+        setPickerStatus(result);
+        setStatus(result);
+      }
+    } catch (error) {
+      if (current())
+        setPickerMessage(
+          error instanceof AnthropicResetGrantError && error.code === 'rate_limited'
+            ? 'rate_limited'
+            : 'read_error'
+        );
+    } finally {
+      if (sequence === readSequence.current) {
+        setReading(false);
+        if (!current()) setPickerOpen(false);
+      }
+    }
+  };
   return {
     count: status?.grants.reduce((sum, grant) => sum + grant.resetsLeft, 0) ?? null,
     grants: status?.grants ?? [],
-    busy,
+    busy: busy || reading,
     blocked,
     confirm,
     message: pending ? (expired ? 'expired' : 'unknown') : message,
     buttonLabel: pending ? 'retry' : 'use',
+    picker:
+      pickerOpen && sessionActive && !disabled ? (
+        <ClaudeResetGrantPicker
+          status={pickerStatus}
+          now={now}
+          disabled={blocked}
+          loading={reading}
+          message={pickerMessage}
+          onClose={closePicker}
+          onChoose={(grant) => {
+            closePicker();
+            confirmGrant(grant);
+          }}
+        />
+      ) : null,
   };
 }
