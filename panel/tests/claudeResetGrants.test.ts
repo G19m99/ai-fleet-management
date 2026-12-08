@@ -1,4 +1,7 @@
-import { selectResetGrant } from '../src/features/quota/providers/claude/selectResetGrant';
+import {
+  resetGrantBlockerAt,
+  resetGrantScope,
+} from '../src/features/quota/providers/claude/resetGrantChoices';
 
 import { afterEach, describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
@@ -22,7 +25,13 @@ import {
 } from '../src/features/quota/providers/claude/resetGrantOperations';
 
 const organization = '11111111-2222-3333-4444-555555555555';
-const grant = { id: 'test-grant', resets_total: 2, resets_left: 2, usable_now: true };
+const grant = {
+  id: 'test-grant',
+  resets_total: 2,
+  resets_left: 2,
+  usable_now: true,
+  clears: ['seven_day'],
+};
 const block = { eligible: true, at_limit: true, grants: [grant] };
 const status = () => parseAnthropicResetGrantStatus(block)!;
 const originalRequest = apiCallApi.request;
@@ -188,12 +197,20 @@ test('unknown outcome retains request ID across retries; expiry blocks', async (
   expect(h.ids).toHaveLength(2);
 });
 
-test('without a grant chosen beforehand, the preflight read picks one: one status read', async () => {
+test('an explicit weekly choice is sent even when Fable is first and recommended', async () => {
   const h = setup();
   let reads = 0;
+  const offers = parseAnthropicResetGrantStatus({
+    ...block,
+    next_grant_id: 'fable',
+    grants: [
+      { ...grant, id: 'fable', label: 'Fable launch', type: 'full', gives_back_weekly: true },
+      { ...grant, id: 'weekly', label: 'Standard weekly reset', type: 'weekly' },
+    ],
+  })!;
   h.deps.readStatus = async () => {
     reads++;
-    return status();
+    return offers;
   };
   const grants: string[] = [];
   h.deps.claim = async (_auth, _org, chosen, id) => {
@@ -202,20 +219,77 @@ test('without a grant chosen beforehand, the preflight read picks one: one statu
     return 'reset';
   };
   const operations = createResetGrantOperations(h.deps);
-  expect(await operations.run('account', 'a')).toEqual({ code: 'reset', unresolved: false });
+  expect(
+    await operations.run('account', 'a', 'weekly', resetGrantScope(offers.grants[1]))
+  ).toEqual({ code: 'reset', unresolved: false });
   expect(reads).toBe(1);
-  expect(grants).toEqual([grant.id]);
+  expect(grants).toEqual(['weekly']);
 });
 
-test('without a grant chosen beforehand and none usable, nothing is sent', async () => {
+test('a fresh spend without an explicit choice cannot use the recommended grant', async () => {
   const h = setup();
   h.deps.readStatus = async () => ({
     ...status(),
-    grants: [{ ...status().grants[0], usableNow: false }],
+    nextGrantId: grant.id,
   });
   await expect(createResetGrantOperations(h.deps).run('account', 'a')).rejects.toThrow(
-    'blocked_no_grant'
+    'selection_required'
   );
+  expect(h.ids).toHaveLength(0);
+});
+
+test('a disappeared or exhausted selection never substitutes another available offer', async () => {
+  for (const disappears of [true, false]) {
+    const h = setup();
+    const selected = { ...status().grants[0], id: 'weekly' };
+    const alternative = { ...selected, id: 'fable', givesBackWeekly: true };
+    h.deps.readStatus = async () => ({
+      ...status(),
+      nextGrantId: alternative.id,
+      grants: disappears ? [alternative] : [{ ...selected, resetsLeft: 0 }, alternative],
+    });
+    const operations = createResetGrantOperations(h.deps);
+    await expect(
+      operations.run('account', 'a', selected.id, resetGrantScope(selected))
+    ).rejects.toMatchObject({
+      reason: disappears ? 'blocked_unknown_grant' : 'blocked_exhausted',
+    });
+    expect(h.ids).toHaveLength(0);
+    expect(operations.inspect('account')).toBeUndefined();
+  }
+});
+
+test('changes to the reviewed reset scope are refused before spending', async () => {
+  const selected = status().grants[0];
+  for (const changed of [
+    { givesBackWeekly: true },
+    { label: 'Different offer' },
+    { clears: ['five_hour'] as const },
+    { type: 'session' as const },
+  ]) {
+    const h = setup();
+    h.deps.readStatus = async () => ({
+      ...status(),
+      grants: [{ ...selected, ...changed, clears: [...(changed.clears ?? selected.clears)] }],
+    });
+    const operations = createResetGrantOperations(h.deps);
+    await expect(
+      operations.run('account', 'a', selected.id, resetGrantScope(selected))
+    ).rejects.toMatchObject({ reason: 'scope_changed' });
+    expect(h.ids).toHaveLength(0);
+    expect(operations.inspect('account')).toBeUndefined();
+  }
+});
+
+test('unknown scope is not spendable even when the offer is otherwise usable', async () => {
+  const h = setup();
+  h.deps.readStatus = async () => ({
+    ...status(),
+    grants: [{ ...status().grants[0], clears: [], type: null, givesBackWeekly: false }],
+  });
+  await expect(createResetGrantOperations(h.deps).run('account', 'a', grant.id)).rejects.toMatchObject({
+    reason: 'blocked_unknown_scope',
+  });
   expect(h.ids).toHaveLength(0);
 });
 
@@ -228,23 +302,25 @@ test('a retry without a grant argument reuses the original grant and request ID'
     throw new AnthropicResetGrantUnknownOutcome();
   };
   const operations = createResetGrantOperations(h.deps);
-  await expect(operations.run('account', 'a')).rejects.toThrow();
+  await expect(operations.run('account', 'a', grant.id)).rejects.toThrow();
   await expect(operations.run('account', 'a')).rejects.toThrow();
   expect(grants).toEqual([grant.id, grant.id]);
   expect(h.ids).toEqual(['request-1', 'request-1']);
 });
 
-test('the card hook needs no grant read to confirm and refreshes only after a claim was sent', () => {
+test('the card offers a picker before confirmation and refreshes only after a claim was sent', () => {
   const source = readFileSync('src/features/quota/providers/claude/ClaudeResetGrants.tsx', 'utf8');
-  // Confirming does not wait for a status read: the preflight picks the grant.
-  expect(source).not.toMatch(/const blocked =[^;]*!selected/);
+  expect(source).toContain('<ClaudeResetGrantPicker');
+  expect(source).toContain('confirmGrant(grant);');
+  expect(source).toContain('showConfirmation({');
   // A refusal before the POST changed nothing upstream, so it costs no usage re-read.
   expect(source).toContain('claimed = !(error instanceof ResetGrantPreflightError);');
   expect(source).toContain('if (current() && claimed) onRefresh();');
   // A spent reset clears the limits upstream; the proxy's own cooldown for that
   // account (set by the earlier 429s) must go too, or routing keeps skipping it.
+  // "already_used" means an earlier attempt spent the reset, so it counts as well.
   expect(source).toMatch(
-    /answer\.code === 'reset'\)[\s\S]{0,120}await resetRoutingCooldown\(authIndex\)/
+    /'reset' \|\| answer\.code === 'already_used'\)\) \{\s+await resetRoutingCooldown\(authIndex\)/
   );
 });
 
@@ -462,19 +538,22 @@ test('all grant messages and confirmation are translated in six locales', async 
   }
 });
 
-test('card selection prefers usable recommendation and has deterministic fallback', () => {
+test('each offer is checked independently of upstream recommendation or ordering', () => {
   const base = status();
   const a = { ...base.grants[0], id: 'a' };
   const b = { ...a, id: 'b' };
   const multiple = { ...base, grants: [b, a], nextGrantId: 'b' };
-  expect(selectResetGrant(multiple, 0)?.id).toBe('b');
-  expect(selectResetGrant({ ...multiple, nextGrantId: null }, 0)?.id).toBe('a');
-  expect(selectResetGrant({ ...multiple, grants: [a, { ...b, paused: true }] }, 0)?.id).toBe('a');
-  expect(selectResetGrant({ ...multiple, eligible: false }, 0)).toBeUndefined();
-  expect(selectResetGrant({ ...multiple, atLimit: false }, 0)).toBeUndefined();
+  expect(resetGrantBlockerAt(multiple, a.id, 0)).toBeNull();
+  expect(resetGrantBlockerAt(multiple, b.id, 0)).toBeNull();
+  expect(resetGrantBlockerAt({ ...multiple, nextGrantId: null }, a.id, 0)).toBeNull();
   expect(
-    selectResetGrant({ ...multiple, cooldownUntil: new Date(1000).toISOString() }, 0)
-  ).toBeUndefined();
+    resetGrantBlockerAt({ ...multiple, grants: [a, { ...b, paused: true }] }, a.id, 0)
+  ).toBeNull();
+  expect(resetGrantBlockerAt({ ...multiple, eligible: false }, a.id, 0)).toBe('ineligible');
+  expect(resetGrantBlockerAt({ ...multiple, atLimit: false }, a.id, 0)).toBe('not_limited');
+  expect(
+    resetGrantBlockerAt({ ...multiple, cooldownUntil: new Date(1000).toISOString() }, a.id, 0)
+  ).toBe('cooldown');
   for (const changed of [
     { resetsLeft: 0 },
     { usableNow: false },
@@ -482,20 +561,21 @@ test('card selection prefers usable recommendation and has deterministic fallbac
     { startsAt: new Date(1000).toISOString() },
     { endsAt: new Date(0).toISOString() },
   ]) {
-    expect(selectResetGrant({ ...base, grants: [{ ...a, ...changed }] }, 0)).toBeUndefined();
+    expect(resetGrantBlockerAt({ ...base, grants: [{ ...a, ...changed }] }, a.id, 0)).not.toBeNull();
   }
 });
 
-test('Claude card uses Codex count and action styles and shared confirmation, not a grant dialog', async () => {
+test('Claude card keeps shared count styles and connects the picker to explicit confirmation', async () => {
   const card = await Bun.file('src/features/quota/components/QuotaCard.tsx').text();
   const hook = await Bun.file('src/features/quota/providers/claude/ClaudeResetGrants.tsx').text();
   expect(card).toContain('quotaClasses.codexPlanValue}>{claudeReset.count');
   expect(card).toContain('disabled={claudeReset.blocked}');
   expect(card).toContain('onClick={claudeReset.confirm}');
+  expect(card).toContain('{claudeReset.picker}');
   expect(hook).toContain('showConfirmation({');
-  expect(hook).toContain("pending ? 'claude_reset.retry_confirm'");
-  expect(hook).not.toContain('<Modal');
-  expect(hook).not.toContain('status.grants.map');
+  expect(hook).toContain("t('claude_reset.confirm_offer', { name: file.name, label })");
+  expect(hook).toContain("t('claude_reset.retry_confirm', { name: file.name })");
+  expect(hook).toContain('<ClaudeResetGrantPicker');
 });
 
 test('account reads map upstream 429 to a sanitized typed rate-limit failure', async () => {

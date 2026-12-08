@@ -1,0 +1,39 @@
+.intro {
+  margin: 0 0 16px;
+  color: var(--text-secondary);
+  line-height: 1.5;
+}
+
+.offers {
+  display: grid;
+  gap: 14px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.offer {
+  padding: 16px;
+  border: 1px solid var(--border-color);
+  border-radius: 12px;
+  overflow-wrap: anywhere;
+
+  h3 {
+    margin: 0 0 8px;
+    font-size: 16px;
+  }
+
+  p {
+    margin: 0 0 10px;
+    line-height: 1.5;
+  }
+}
+
+.label {
+  font-weight: 500;
+}
+
+.metadata {
+  color: var(--text-secondary);
+  font-size: 12px;
+}

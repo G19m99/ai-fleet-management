@@ -162,11 +162,10 @@ describe('AccountsOverview', () => {
     expect(page).toContain('gershy_claude@example.com Standby');
   });
 
-  test('a bonus reset is described on its own account', () => {
-    expect(text(render())).toContain(
-      '1 bonus reset available until tomorrow at 12:00 PM. ' +
-        'Using one clears the 5-hour session and weekly limits.'
-    );
+  test('Claude bonus counts do not claim that every offer clears all aggregated limits', () => {
+    const page = text(render());
+    expect(page).toContain('1 bonus reset available until tomorrow at 12:00 PM.');
+    expect(page).not.toContain('Using one clears');
   });
 
   test('a provider without accounts points to OAuth Login', () => {
@@ -193,19 +192,15 @@ describe('AccountsOverview', () => {
     expect(page).toContain('Waiting for the first usage check.');
   });
 
-  test('the bonus button opens the confirmation without reading Anthropic first', () => {
-    // Anthropic rate-limits the usage endpoint the grants live on, and the
-    // server already polls it; the only read is the check right before the claim.
-    // Static rendering cannot model a connected session (zustand serves its initial
-    // state), so the wiring is checked in the source; the hook's own test pins
-    // that confirming needs no prior read.
+  test('the bonus button opens a lazy offer picker', () => {
     const file = { name: 'claude-1-gershy@example.com.json', auth_index: 'first', type: 'claude' };
     const markup = render({ filesByIndex: new Map([['first', file]]) });
-    expect(markup).toMatch(/<button[^>]*>(?:(?!<\/button>)[\s\S])*Use bonus reset/);
+    expect(markup).toMatch(/<button[^>]*>(?:(?!<\/button>)[\s\S])*Choose a reset/);
     const row = readFileSync(new URL('./AccountCard.tsx', import.meta.url), 'utf8');
     expect(row).toMatch(/useClaudeResetGrants\(\s*props\.file,\s*false,/);
     expect(row).toContain('disabled={reset.blocked}');
     expect(row).toContain('onClick={reset.confirm}');
+    expect(row).toContain('{reset.picker}');
   });
 
   test('no keyframes name camel-cases into a class name of the same module', () => {

@@ -37,9 +37,8 @@ export interface AccountCardProps {
 /**
  * The grants live on the same Anthropic usage endpoint the server already
  * polls, and Anthropic rate-limits it. So nothing is read up front: the click
- * opens the usual confirmation, and the only read is the eligibility check right
- * before the claim, which also picks the grant. Nothing is spent without the
- * confirmation.
+ * opens a picker with a fresh read. Each offer is reviewed separately before
+ * confirming a claim; the claim rechecks that exact offer's eligibility.
  */
 function ClaudeBonusAction(props: {
   file: AuthFileItem;
@@ -58,8 +57,9 @@ function ClaudeBonusAction(props: {
         loading={reset.busy}
         onClick={reset.confirm}
       >
-        {reset.buttonLabel === 'retry' ? t('claude_reset.retry') : t('quota_accounts.bonus_use')}
+        {t(`claude_reset.${reset.buttonLabel}`)}
       </Button>
+      {reset.picker}
       {reset.message && (
         <p className={styles.bonusNote} role="status">
           {t(`claude_reset.${reset.message}`)}
@@ -91,7 +91,14 @@ export function AccountCard(props: AccountCardProps) {
       ? t('quota_accounts.stale_old', { duration: formatCompactDuration(now - fetchedMs) })
       : null;
 
-  const bonus = bonusText(t, account.bonus, now, locale);
+  // The server aggregates scopes across offers. It cannot describe what any
+  // one Claude grant restores (in particular a Fable weekly give-back).
+  const bonus = bonusText(
+    t,
+    account.provider === 'claude' ? { ...account.bonus, clears: [] } : account.bonus,
+    now,
+    locale
+  );
   const canSpendBonus = account.bonus.known && account.bonus.available > 0 && file !== undefined;
 
   const elementId = quotaAccountElementId(account.authIndex);

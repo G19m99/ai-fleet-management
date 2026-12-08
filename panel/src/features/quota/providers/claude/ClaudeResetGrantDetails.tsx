@@ -5,6 +5,7 @@ import { buildResetDisplay, parseIsoToMs } from '@/utils/quota';
 import { resolveTimeZoneLabel } from '@/utils/time/timezone';
 import { QuotaResetLabel } from '../../components/QuotaResetLabel';
 import type { QuotaClassMap } from '../../types';
+import { resetGrantKind } from './resetGrantChoices';
 
 interface ClaudeResetGrantDetailsProps {
   grants: readonly AnthropicResetGrant[];
@@ -39,6 +40,8 @@ export function ClaudeResetGrantDetails({ grants, classes }: ClaudeResetGrantDet
               {grant.label || t('claude_reset.grant_number', { index: index + 1 })}
               {' · '}
               {t('claude_reset.count', { left: grant.resetsLeft, total: grant.resetsTotal })}
+              {' · '}
+              {t(`claude_reset.kind_${resetGrantKind(grant)}`)}
             </span>
             <span className={classes.codexResetCreditTime}>
               {display ? (

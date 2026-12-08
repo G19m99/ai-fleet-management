@@ -19,8 +19,29 @@ export const ANTHROPIC_RESET_WINDOWS = [
   'five_hour',
   'seven_day',
   'seven_day_overage_included',
+  'seven_day_opus',
+  'seven_day_sonnet',
+  'seven_day_cowork',
+  'seven_day_omelette',
+  'seven_day_oauth_apps',
 ] as const;
 export type AnthropicResetWindow = (typeof ANTHROPIC_RESET_WINDOWS)[number];
+
+export const ANTHROPIC_RESET_GRANT_TYPES = ['session', 'weekly', 'full'] as const;
+export type AnthropicResetGrantType = (typeof ANTHROPIC_RESET_GRANT_TYPES)[number];
+
+export const ANTHROPIC_RESET_UNAVAILABLE_REASONS = [
+  'cooldown',
+  'blocked_five_hour',
+  'blocked_seven_day',
+  'blocked_opus',
+  'blocked_sonnet',
+  'blocked_other',
+  'cannot_clear',
+  'needs_limit',
+  'unavailable',
+] as const;
+export type AnthropicResetUnavailableReason = (typeof ANTHROPIC_RESET_UNAVAILABLE_REASONS)[number];
 
 /** Terminal answers the claim endpoint can give. */
 export const ANTHROPIC_RESET_RESULTS = [
@@ -48,6 +69,11 @@ export interface AnthropicResetGrant {
   usableNow: boolean;
   useRequiresLimit: boolean;
   percentUsed: Partial<Record<AnthropicResetWindow, number>>;
+  /** A Fable grant can have type "full"; this flag identifies its partial weekly refund. */
+  givesBackWeekly?: boolean;
+  type?: AnthropicResetGrantType | null;
+  blocking?: AnthropicResetWindow[];
+  unavailableReason?: AnthropicResetUnavailableReason | null;
 }
 
 export interface AnthropicResetGrantStatus {
@@ -156,13 +182,17 @@ function parseGrant(value: unknown): AnthropicResetGrant | null {
   // say it is usable is not offered for spending.
   const usableNow = optionalBoolean(value.usable_now, false);
   const useRequiresLimit = optionalBoolean(value.use_requires_limit, true);
+  const givesBackWeekly = optionalBoolean(value.gives_back_weekly, false);
+  const blocking = parseWindows(value.blocking);
   if (
     startsAt === undefined ||
     endsAt === undefined ||
     clears === undefined ||
     paused === undefined ||
     usableNow === undefined ||
-    useRequiresLimit === undefined
+    useRequiresLimit === undefined ||
+    givesBackWeekly === undefined ||
+    blocking === undefined
   )
     return null;
   return {
@@ -177,6 +207,12 @@ function parseGrant(value: unknown): AnthropicResetGrant | null {
     usableNow,
     useRequiresLimit,
     percentUsed: parsePercentUsed(value.percent_used),
+    givesBackWeekly,
+    type: ANTHROPIC_RESET_GRANT_TYPES.find((type) => type === value.type) ?? null,
+    blocking,
+    unavailableReason:
+      ANTHROPIC_RESET_UNAVAILABLE_REASONS.find((reason) => reason === value.unavailable_reason) ??
+      null,
   };
 }
 

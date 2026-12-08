@@ -1,13 +1,12 @@
 import { apiClient } from '@/services/api/client';
 import {
   AnthropicResetGrantError,
-  anthropicResetGrantBlocker,
   claimClaudeResetGrant,
   readClaudeOrganization,
   readClaudeResetGrants,
   type AnthropicResetSettledCode,
 } from '@/services/api/claudeResetGrants';
-import { selectResetGrant } from './selectResetGrant';
+import { resetGrantBlockerAt, resetGrantScope } from './resetGrantChoices';
 
 export type ResetGrantFailureStage =
   'organization' | 'status' | 'eligibility' | 'request_id' | 'operation';
@@ -42,6 +41,7 @@ async function readPreflight<T>(stage: 'organization' | 'status', read: () => Pr
 export const RETRY_WINDOW_MS = 10 * 60 * 1000;
 type Operation = {
   grantId: string;
+  grantLabel: string;
   organization: string;
   requestId: string;
   createdAt: number;
@@ -78,11 +78,10 @@ export function createResetGrantOperations(deps = defaultDependencies) {
       return operations.get(key);
     },
     /**
-     * Spend one reset. Without `grantId` the fresh status read below picks the
-     * grant the card would recommend, so no separate read is needed beforehand;
-     * a retry always reuses the grant of the original operation.
+     * A fresh spend requires the user's explicit choice. Never substitute a
+     * recommended grant. Retries reuse the original grant and request ID.
      */
-    async run(key: string, authIndex: string, grantId?: string) {
+    async run(key: string, authIndex: string, grantId?: string, reviewedScope?: string) {
       const session = syncSession();
       const assertSession = () => {
         if (deps.revision() !== session) throw new ResetGrantPreflightError('operation', 'session');
@@ -99,6 +98,8 @@ export function createResetGrantOperations(deps = defaultDependencies) {
         )
           throw new ResetGrantPreflightError('operation', 'expired');
         const wasRetry = Boolean(operation);
+        if (!operation && !grantId)
+          throw new ResetGrantPreflightError('eligibility', 'selection_required');
         const organization = await readPreflight('organization', () =>
           deps.readOrganization(authIndex)
         );
@@ -109,29 +110,25 @@ export function createResetGrantOperations(deps = defaultDependencies) {
           const status = await readPreflight('status', () => deps.readStatus(authIndex));
           assertSession();
           const now = deps.now();
-          const chosen = grantId ?? selectResetGrant(status, now)?.id;
-          if (!chosen) throw new ResetGrantPreflightError('eligibility', 'blocked_no_grant');
+          const chosen = grantId!;
           const grant = status.grants.find((item) => item.id === chosen);
-          const blocker = anthropicResetGrantBlocker(status, chosen);
-          const reason =
-            blocker ??
-            (!grant
-              ? 'unknown_grant'
-              : grant.startsAt && Date.parse(grant.startsAt) > now
-                ? 'not_started'
-                : grant.endsAt && Date.parse(grant.endsAt) <= now
-                  ? 'grant_expired'
-                  : status.cooldownUntil && Date.parse(status.cooldownUntil) > now
-                    ? 'cooldown'
-                    : null);
+          const reason = resetGrantBlockerAt(status, chosen, now);
           if (reason) throw new ResetGrantPreflightError('eligibility', `blocked_${reason}`);
+          if (reviewedScope !== undefined && resetGrantScope(grant!) !== reviewedScope)
+            throw new ResetGrantPreflightError('eligibility', 'scope_changed');
           let requestId: string;
           try {
             requestId = deps.requestId();
           } catch {
             throw new ResetGrantPreflightError('request_id', 'generation_failed');
           }
-          operation = { grantId: chosen, organization, requestId, createdAt: now };
+          operation = {
+            grantId: chosen,
+            grantLabel: grant!.label,
+            organization,
+            requestId,
+            createdAt: now,
+          };
           operations.set(key, operation);
         }
         // Re-check immediately before dispatch; never send against a replacement connection.
