@@ -2487,7 +2487,11 @@
     "unsupported": "此服务器没有用量历史。请将代理更新到会记录用量的版本。",
     "disabled": "用量记录已关闭（observability.usage.usage-history-enabled）。下面显示之前记录的数据。",
     "unpriced_title": "此模型没有 API 价格",
-    "footnote_cost": "API 等价费用按 Anthropic 标准 API 价格计算（2026 年 11 月核对），包含缓存读取和写入。订阅按固定价格计费，因此这里显示的是你获得的价值，而不是实际支付的金额。",
+    "tile_cost_hint_estimated": "包含对尚无公开价格的模型的估算",
+    "tile_cost_hint_unpriced_claude": "部分 Claude 用量没有价格，未计入",
+    "estimated_title": "按同系列中最接近的模型估算",
+    "footnote_estimated": "≈ 表示估算值。代理尚不知道该模型的价格，因此按同系列中最接近的模型计价。代理在遇到这类模型时会检查 Anthropic 的定价页面（最多每小时一次），价格公布后立即替换估算值。",
+    "footnote_cost": "API 等价费用按 Anthropic 标准 API 价格计算，包含缓存读取和写入。订阅按固定价格计费，因此这里显示的是你获得的价值，而不是实际支付的金额。",
     "footnote_imported_since": "带圆点的日期包含从本机 Claude Code 对话记录导入的回复。自 {{date}} 起，代理会自行记录每个请求；在此之前，其他机器的请求缺失，代理启动前的回复没有账号信息。",
     "footnote_imported": "带圆点的日期包含从本机 Claude Code 对话记录导入的回复。这些日期缺少其他机器的请求，代理启动前的回复没有账号信息。"
   }

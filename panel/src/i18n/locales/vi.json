@@ -2494,7 +2494,11 @@
     "unsupported": "This server has no usage history. Update the proxy to a build that records usage.",
     "disabled": "Usage recording is turned off (observability.usage.usage-history-enabled). Showing what was recorded earlier.",
     "unpriced_title": "No API price for this model",
-    "footnote_cost": "API-equivalent cost uses Anthropic's standard API prices (checked November 2026), including cache reads and writes. Your subscriptions are billed at a flat rate, so this is the value you got, not what you paid.",
+    "tile_cost_hint_estimated": "Includes an estimate for a model with no published price yet",
+    "tile_cost_hint_unpriced_claude": "Some Claude usage has no price and is not counted",
+    "estimated_title": "Estimated from the closest model in the same family",
+    "footnote_estimated": "≈ marks an estimate. The proxy has no price for that model yet, so it uses the price of the closest model in the same family. It checks Anthropic's pricing page when it sees such a model, at most once an hour, and replaces the estimate as soon as the price is listed.",
+    "footnote_cost": "API-equivalent cost uses Anthropic's standard API prices, including cache reads and writes. Your subscriptions are billed at a flat rate, so this is the value you got, not what you paid.",
     "footnote_imported_since": "Days marked with a dot include replies imported from Claude Code transcripts on this PC. The proxy has recorded every request itself since {{date}}. Before that, requests from other machines are missing, and replies from before the proxy started have no account.",
     "footnote_imported": "Days marked with a dot include replies imported from Claude Code transcripts on this PC. Requests from other machines are missing for those days, and replies from before the proxy started have no account."
   }

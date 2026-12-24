@@ -107,3 +107,42 @@ func TestQueryMissingDirIsEmpty(t *testing.T) {
 		t.Fatalf("res=%+v err=%v", res, err)
 	}
 }
+
+func rowsByModel(t *testing.T, store *Store, dir string) map[string]Row {
+	t.Helper()
+	from, to := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC), time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)
+	res, err := store.Query(dir, from, to, time.UTC)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := map[string]Row{}
+	for _, row := range res.Rows {
+		out[row.Model] = row
+	}
+	return out
+}
+
+func TestQueryCountsEstimatedRequestsApartFromUnpriced(t *testing.T) {
+	dir := t.TempDir()
+	ts := time.Date(2026, 12, 23, 12, 0, 0, 0, time.UTC)
+	appendRecords(t, filepath.Join(dir, "2026-12.jsonl"),
+		Record{TS: ts, Src: SrcProxy, Provider: "claude", Account: "a@x", Model: "claude-fable-5-3", Out: 1_000_000},
+		// A failed request with no tokens costs nothing, so it is not an estimate.
+		Record{TS: ts, Src: SrcProxy, Provider: "claude", Account: "a@x", Model: "claude-fable-5-3", Failed: true},
+		Record{TS: ts, Src: SrcProxy, Provider: "claude", Account: "a@x", Model: "claude-fable-5-2", Out: 1_000_000},
+		Record{TS: ts, Src: SrcProxy, Provider: "codex", Account: "a@x", Model: "gpt-5.5-codex", Out: 1_000_000},
+	)
+	rows := rowsByModel(t, &Store{}, dir)
+
+	next := rows["claude-fable-5-3"]
+	approx(t, next.CostUSD, 40)
+	if next.Requests != 2 || next.Estimated != 1 || next.Unpriced != 0 {
+		t.Fatalf("unknown fable row = %+v, want 2 requests, 1 estimated, 0 unpriced", next)
+	}
+	if known := rows["claude-fable-5-2"]; known.Estimated != 0 || known.Unpriced != 0 {
+		t.Fatalf("known fable row = %+v, want an exact price", known)
+	}
+	if codex := rows["gpt-5.5-codex"]; codex.Estimated != 0 || codex.Unpriced != 1 || codex.CostUSD != 0 {
+		t.Fatalf("codex row = %+v, want unpriced", codex)
+	}
+}

@@ -26,6 +26,7 @@ export const emptyTotals = (): UsageTotals => ({
   cache_write_1h: 0,
   cost_usd: 0,
   unpriced: 0,
+  estimated: 0,
 });
 
 export function addTotals(target: UsageTotals, source: UsageTotals): UsageTotals {
@@ -38,6 +39,7 @@ export function addTotals(target: UsageTotals, source: UsageTotals): UsageTotals
   target.cache_write_1h += source.cache_write_1h;
   target.cost_usd += source.cost_usd;
   target.unpriced += source.unpriced;
+  target.estimated += source.estimated;
   return target;
 }
 
@@ -102,6 +104,20 @@ export function accountOptions(rows: UsageRow[]): AccountOption[] {
 
 export function sumRows(rows: UsageRow[]): UsageTotals {
   return rows.reduce((acc, row) => addTotals(acc, row), emptyTotals());
+}
+
+/**
+ * What the cost needs said about it: `estimated` when a model was priced as its
+ * closest relative, `unpriced_claude` when Claude usage has no price at all,
+ * `unpriced` when only other providers (Codex) are missing a price.
+ */
+export type CostNote = 'priced' | 'estimated' | 'unpriced_claude' | 'unpriced';
+
+export function costNote(rows: UsageRow[]): CostNote {
+  if (rows.some((row) => row.estimated > 0)) return 'estimated';
+  const unpriced = rows.filter((row) => row.unpriced > 0);
+  if (unpriced.some((row) => row.provider === 'claude')) return 'unpriced_claude';
+  return unpriced.length > 0 ? 'unpriced' : 'priced';
 }
 
 export type ModelSummary = { model: string; family: ModelFamily; totals: UsageTotals };
