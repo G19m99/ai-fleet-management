@@ -32,6 +32,9 @@ type Totals struct {
 	CostUSD      float64 `json:"cost_usd"`
 	// Unpriced counts requests whose model has no price (cost excludes them).
 	Unpriced int64 `json:"unpriced"`
+	// Estimated counts requests priced as the nearest known model of the same
+	// family because their own model has no published price yet.
+	Estimated int64 `json:"estimated"`
 }
 
 func (t *Totals) add(o Totals) {
@@ -44,6 +47,7 @@ func (t *Totals) add(o Totals) {
 	t.CacheWrite1h += o.CacheWrite1h
 	t.CostUSD += o.CostUSD
 	t.Unpriced += o.Unpriced
+	t.Estimated += o.Estimated
 }
 
 func totalsOf(r Record) Totals {
@@ -51,10 +55,15 @@ func totalsOf(r Record) Totals {
 	if r.Failed {
 		t.Failed = 1
 	}
-	if usd, ok := Cost(r); ok {
-		t.CostUSD = usd
-	} else if r.In+r.Out+r.CacheRead+r.CacheWrite5m+r.CacheWrite1h > 0 {
-		t.Unpriced = 1
+	usd, kind := Cost(r)
+	t.CostUSD = usd
+	if r.In+r.Out+r.CacheRead+r.CacheWrite5m+r.CacheWrite1h > 0 {
+		switch kind {
+		case PriceNone:
+			t.Unpriced = 1
+		case PriceEstimated:
+			t.Estimated = 1
+		}
 	}
 	return t
 }
@@ -95,6 +104,8 @@ type fileCache struct {
 	size     int64
 	mod      time.Time
 	buckets  map[bucketKey]*Totals
+	// book is the price snapshot the bucket costs were computed with.
+	book *priceBook
 }
 
 // Store reads usage files and caches their parsed buckets.
@@ -180,6 +191,10 @@ func (s *Store) Query(dir string, from, to time.Time, loc *time.Location) (Resul
 	}
 	for _, row := range rows {
 		res.Rows = append(res.Rows, *row)
+		// Shown without an exact price: see whether the pricing page has one by now.
+		if row.Estimated > 0 || row.Unpriced > 0 {
+			defaultFeed.notice(row.Model)
+		}
 	}
 	sort.Slice(res.Rows, func(i, j int) bool {
 		a, b := res.Rows[i], res.Rows[j]
@@ -211,12 +226,16 @@ func (s *Store) load(path string, appendOnly bool) (*fileCache, error) {
 		}
 		return nil, err
 	}
+	book := currentBook.Load()
 	fc := s.files[path]
+	if fc != nil && fc.book != book {
+		fc = nil // prices changed: every cost has to be recomputed
+	}
 	if fc != nil && fc.size == st.Size() && fc.mod.Equal(st.ModTime()) {
 		return fc, nil
 	}
 	if fc == nil || !appendOnly || st.Size() < fc.consumed {
-		fc = &fileCache{buckets: map[bucketKey]*Totals{}}
+		fc = &fileCache{buckets: map[bucketKey]*Totals{}, book: book}
 	}
 	f, err := os.Open(path)
 	if err != nil {

@@ -14,8 +14,8 @@ func approx(t *testing.T, got, want float64) {
 
 func TestCostOpus55AllBuckets(t *testing.T) {
 	r := Record{Model: "claude-opus-5-5", In: 1_000_000, Out: 1_000_000, CacheRead: 1_000_000, CacheWrite5m: 1_000_000, CacheWrite1h: 1_000_000}
-	got, ok := Cost(r)
-	if !ok {
+	got, kind := Cost(r)
+	if kind != PriceExact {
 		t.Fatal("opus 5.5 should be priced")
 	}
 	approx(t, got, 4+20+0.20+5+8)
@@ -33,9 +33,9 @@ func TestCostCurrentGenerationModels(t *testing.T) {
 	}
 	for _, c := range cases {
 		r := Record{Model: c.model, In: 1_000_000, Out: 1_000_000, CacheRead: 1_000_000, CacheWrite5m: 1_000_000, CacheWrite1h: 1_000_000}
-		got, ok := Cost(r)
-		if !ok {
-			t.Fatalf("%s should be priced", c.model)
+		got, kind := Cost(r)
+		if kind != PriceExact {
+			t.Fatalf("%s should have an exact price, got kind %d", c.model, kind)
 		}
 		approx(t, got, c.want)
 	}
@@ -70,15 +70,57 @@ func TestCostFastModeOnlyOnFastModels(t *testing.T) {
 }
 
 func TestCostNormalizesModelAndRejectsUnknown(t *testing.T) {
-	got, ok := Cost(Record{Model: "claude-haiku-4-5-20251001", Out: 1_000_000})
-	if !ok {
+	got, kind := Cost(Record{Model: "claude-haiku-4-5-20251001", Out: 1_000_000})
+	if kind != PriceExact {
 		t.Fatal("dated haiku 4.5 should be priced")
 	}
 	approx(t, got, 5)
-	if _, ok = Cost(Record{Model: "claude-opus-5-5[1m]", In: 1}); !ok {
+	if _, kind = Cost(Record{Model: "claude-opus-5-5[1m]", In: 1}); kind != PriceExact {
 		t.Fatal("[1m] suffix should be stripped")
 	}
-	if _, ok = Cost(Record{Model: "gpt-5.5-codex", In: 1000}); ok {
+	if _, kind = Cost(Record{Model: "gpt-5.5-codex", In: 1000}); kind != PriceNone {
 		t.Fatal("codex models have no price")
+	}
+}
+
+func TestCostEstimatesUnknownVersionFromNearestInFamily(t *testing.T) {
+	cases := []struct {
+		model string
+		want  float64 // cost of 1M output tokens
+	}{
+		{"claude-fable-5-3", 40},     // a new Fable is priced as Fable 5.2
+		{"claude-mythos-6", 40},      // as Mythos 5.2
+		{"claude-opus-5-7", 20},      // as Opus 5.6
+		{"claude-sonnet-6", 10},      // as Sonnet 5.6
+		{"claude-opus-5-1", 25},      // between Opus 5 and 5.5: the nearest older one
+		{"claude-opus-4-5", 25},      // older than every known Opus: the oldest known
+		{"claude-fable-5-3[1m]", 40}, // suffixes are stripped first
+	}
+	for _, c := range cases {
+		got, kind := Cost(Record{Model: c.model, Out: 1_000_000})
+		if kind != PriceEstimated {
+			t.Fatalf("%s: kind = %d, want PriceEstimated", c.model, kind)
+		}
+		approx(t, got, c.want)
+	}
+}
+
+func TestCostEstimateKeepsFastModeOfItsBaseModel(t *testing.T) {
+	got, kind := Cost(Record{Model: "claude-fable-5-3", Out: 1_000_000, Speed: "fast"})
+	if kind != PriceEstimated {
+		t.Fatalf("kind = %d, want PriceEstimated", kind)
+	}
+	approx(t, got, 80)
+
+	// Sonnet has no fast mode, so neither does an estimate based on it.
+	got, _ = Cost(Record{Model: "claude-sonnet-6", Out: 1_000_000, Speed: "fast"})
+	approx(t, got, 10)
+}
+
+func TestCostHasNoEstimateOutsideKnownFamilies(t *testing.T) {
+	for _, model := range []string{"gpt-5.5-codex", "claude-zephyr-1", "claude-3-5-sonnet", "claude-fable", ""} {
+		if usd, kind := Cost(Record{Model: model, Out: 1_000_000}); kind != PriceNone || usd != 0 {
+			t.Fatalf("%q: cost = %v, kind = %d, want no price", model, usd, kind)
+		}
 	}
 }

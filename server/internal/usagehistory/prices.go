@@ -1,13 +1,21 @@
 package usagehistory
 
 import (
+	"maps"
 	"regexp"
+	"sort"
+	"strconv"
 	"strings"
+	"sync/atomic"
 )
 
 // Price is USD per million tokens for one model at standard speed.
 type Price struct {
-	Input, CacheWrite5m, CacheWrite1h, CacheRead, Output float64
+	Input        float64 `json:"input"`
+	CacheWrite5m float64 `json:"cache_write_5m"`
+	CacheWrite1h float64 `json:"cache_write_1h"`
+	CacheRead    float64 `json:"cache_read"`
+	Output       float64 `json:"output"`
 }
 
 // tieredPrice applies Above to requests whose prompt (all input tokens,
@@ -28,8 +36,9 @@ const fastMultiplier = 2.0
 // 0.1x, except 0.025x on Fable / Mythos 5.1 and 5.2, and 0.05x on
 // Opus / Sonnet 5.5 and 5.6.
 //
-// A model missing from this table is counted at $0 (see Cost), so every new
-// Claude model needs a row here before its usage shows a cost.
+// A Claude model missing from this table gets the price the pricing page
+// lists for it (see priceFeed); until one is known it is priced as the
+// nearest version of its family and reported as an estimate.
 var prices = map[string]tieredPrice{
 	"claude-fable-5-2":  {Base: Price{8, 10, 16, 0.20, 40}},
 	"claude-mythos-5-2": {Base: Price{8, 10, 16, 0.20, 40}},
@@ -80,26 +89,140 @@ func NormalizeModel(model string) string {
 	return dateSuffixRE.ReplaceAllString(m, "")
 }
 
-// Cost returns the API-equivalent USD cost of one record. ok is false when
-// the model has no price (e.g. Codex models), in which case cost is 0.
-func Cost(r Record) (usd float64, ok bool) {
-	model := NormalizeModel(r.Model)
-	tp, found := prices[model]
-	if !found {
-		return 0, false
+// PriceKind says how a model's price was found.
+type PriceKind int
+
+const (
+	// PriceNone means the model has no price, so its cost is 0 (e.g. Codex models).
+	PriceNone PriceKind = iota
+	// PriceExact is a published price for this model.
+	PriceExact
+	// PriceEstimated is the price of the nearest known version of the same
+	// family, used for a Claude model that has no published price yet.
+	PriceEstimated
+)
+
+// modelPrice is what requests on one model cost.
+type modelPrice struct {
+	tieredPrice
+	// fast is the fast-mode multiplier; 1 when the model has no fast mode.
+	fast float64
+}
+
+type versionedModel struct {
+	version int
+	model   string
+}
+
+// priceBook is an immutable snapshot of every known price. A new snapshot
+// replaces the current one whenever the known prices change.
+type priceBook struct {
+	// exact holds the built-in table plus the learned prices of models the
+	// table does not have.
+	exact map[string]modelPrice
+	// learned is everything read from the pricing page, kept so a later
+	// refresh can add to it.
+	learned map[string]modelPrice
+	// families lists the known models of each family, oldest version first.
+	families map[string][]versionedModel
+}
+
+var currentBook atomic.Pointer[priceBook]
+
+func init() { currentBook.Store(newPriceBook(nil)) }
+
+// setLearnedPrices replaces the prices learned from the pricing page. Cached
+// usage totals are recomputed the next time they are read.
+func setLearnedPrices(learned map[string]modelPrice) {
+	if maps.Equal(currentBook.Load().learned, learned) {
+		return
 	}
-	p := tp.Base
-	if tp.Threshold > 0 && r.PromptTokens() > tp.Threshold {
-		p = tp.Above
+	currentBook.Store(newPriceBook(learned))
+}
+
+func newPriceBook(learned map[string]modelPrice) *priceBook {
+	b := &priceBook{
+		exact:    make(map[string]modelPrice, len(prices)+len(learned)),
+		learned:  learned,
+		families: map[string][]versionedModel{},
+	}
+	maps.Copy(b.exact, learned)
+	for model, tp := range prices {
+		mp := modelPrice{tieredPrice: tp, fast: 1}
+		if fastModels[model] {
+			mp.fast = fastMultiplier
+		}
+		b.exact[model] = mp
+	}
+	for model := range b.exact {
+		if family, version, ok := modelVersion(model); ok {
+			b.families[family] = append(b.families[family], versionedModel{version, model})
+		}
+	}
+	for _, list := range b.families {
+		sort.Slice(list, func(i, j int) bool { return list[i].version < list[j].version })
+	}
+	return b
+}
+
+var familyRE = regexp.MustCompile(`^claude-(opus|sonnet|haiku|fable|mythos)-(\d{1,2})(?:-(\d{1,2}))?$`)
+
+// modelVersion splits a normalized id such as "claude-fable-5-2" into its
+// family and a sortable version (502). ok is false for any other id.
+func modelVersion(model string) (family string, version int, ok bool) {
+	m := familyRE.FindStringSubmatch(model)
+	if m == nil {
+		return "", 0, false
+	}
+	major, _ := strconv.Atoi(m[2])
+	minor := 0
+	if m[3] != "" {
+		minor, _ = strconv.Atoi(m[3])
+	}
+	return m[1], major*100 + minor, true
+}
+
+// lookup returns the price of a normalized model id. A version the book does
+// not know is priced as the newest known version of its family that is not
+// newer than it, or the oldest known version when every one is newer.
+func (b *priceBook) lookup(model string) (modelPrice, PriceKind) {
+	if mp, ok := b.exact[model]; ok {
+		return mp, PriceExact
+	}
+	family, version, ok := modelVersion(model)
+	if !ok || len(b.families[family]) == 0 {
+		return modelPrice{}, PriceNone
+	}
+	list := b.families[family]
+	base := list[0]
+	for _, known := range list {
+		if known.version > version {
+			break
+		}
+		base = known
+	}
+	return b.exact[base.model], PriceEstimated
+}
+
+// Cost returns the API-equivalent USD cost of one record and how its price
+// was found. The cost is 0 when kind is PriceNone.
+func Cost(r Record) (usd float64, kind PriceKind) {
+	mp, kind := currentBook.Load().lookup(NormalizeModel(r.Model))
+	if kind == PriceNone {
+		return 0, PriceNone
+	}
+	p := mp.Base
+	if mp.Threshold > 0 && r.PromptTokens() > mp.Threshold {
+		p = mp.Above
 	}
 	mult := 1.0
-	if strings.EqualFold(strings.TrimSpace(r.Speed), "fast") && fastModels[model] {
-		mult = fastMultiplier
+	if strings.EqualFold(strings.TrimSpace(r.Speed), "fast") {
+		mult = mp.fast
 	}
 	usd = (float64(r.In)*p.Input +
 		float64(r.CacheWrite5m)*p.CacheWrite5m +
 		float64(r.CacheWrite1h)*p.CacheWrite1h +
 		float64(r.CacheRead)*p.CacheRead +
 		float64(r.Out)*p.Output) * mult / 1e6
-	return usd, true
+	return usd, kind
 }

@@ -96,6 +96,8 @@ func (r *Recorder) HandleUsage(ctx context.Context, record coreusage.Record) {
 	if err := r.appendLocked(rec); err != nil {
 		log.WithError(err).Warn("usage history: write failed")
 	}
+	// A model without a price yet: look it up now rather than when the page is opened.
+	defaultFeed.notice(NormalizeModel(rec.Model))
 }
 
 func (r *Recorder) fromUsage(ctx context.Context, record coreusage.Record) Record {
