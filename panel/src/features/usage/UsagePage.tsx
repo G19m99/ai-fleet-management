@@ -26,6 +26,7 @@ import {
   byDay,
   byModel,
   cacheWrites,
+  costNote,
   currentMonth,
   daysOfMonth,
   distinctMaskedNames,
@@ -93,6 +94,13 @@ export function UsagePage() {
   );
   const days = useMemo(() => byDay(scoped, daysOfMonth(month)), [scoped, month]);
   const hasImported = scoped.some((row) => row.src === 'import');
+  const note = costNote(scoped);
+  const costHints = {
+    priced: 'usage.tile_cost_hint',
+    estimated: 'usage.tile_cost_hint_estimated',
+    unpriced_claude: 'usage.tile_cost_hint_unpriced_claude',
+    unpriced: 'usage.tile_cost_hint_unpriced',
+  } as const;
 
   const familyLabels: Record<ModelFamily, string> = {
     opus: 'Opus',
@@ -133,7 +141,7 @@ export function UsagePage() {
       key: 'cost',
       label: t('usage.tile_cost'),
       value: data ? formatUsd(totals.cost_usd, locale) : DASH,
-      hint: totals.unpriced > 0 ? t('usage.tile_cost_hint_unpriced') : t('usage.tile_cost_hint'),
+      hint: t(costHints[note]),
       accent: 'var(--border-hover)',
       meter: null as number | null,
     },
@@ -343,6 +351,10 @@ export function UsagePage() {
                         <span className={styles.muted} title={t('usage.unpriced_title')}>
                           {DASH}
                         </span>
+                      ) : entry.totals.estimated > 0 ? (
+                        <span title={t('usage.estimated_title')}>
+                          ≈ {formatUsd(entry.totals.cost_usd, locale)}
+                        </span>
                       ) : (
                         formatUsd(entry.totals.cost_usd, locale)
                       )}
@@ -452,6 +464,7 @@ export function UsagePage() {
       )}
 
       <p className={styles.footnote}>{t('usage.footnote_cost')}</p>
+      {note === 'estimated' && <p className={styles.footnote}>{t('usage.footnote_estimated')}</p>}
       {hasImported && (
         <p className={styles.footnote}>
           {proxySince

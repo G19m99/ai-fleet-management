@@ -23,6 +23,8 @@ export type UsageTotals = {
   cost_usd: number;
   /** Requests whose model has no price; their cost is not included. */
   unpriced: number;
+  /** Requests priced as the closest model of the same family: no price is published yet. */
+  estimated: number;
 };
 
 export type UsageRow = UsageTotals & {
@@ -44,6 +46,12 @@ export type UsageHistory = {
   rows: UsageRow[];
 };
 
+/** Rows as the page uses them; servers that predate estimates send no `estimated`. */
+export function normalizeUsageRows(rows: unknown): UsageRow[] {
+  if (!Array.isArray(rows)) return [];
+  return (rows as UsageRow[]).map((row) => ({ ...row, estimated: row.estimated ?? 0 }));
+}
+
 const isApiError = (err: unknown): err is ApiError =>
   typeof err === 'object' && err !== null && 'status' in err;
 
@@ -58,7 +66,7 @@ export const usageHistoryApi = {
         tz: data?.tz ?? params.tz ?? '',
         months: Array.isArray(data?.months) ? data.months : [],
         proxy_since: data?.proxy_since || undefined,
-        rows: Array.isArray(data?.rows) ? data.rows : [],
+        rows: normalizeUsageRows(data?.rows),
       };
     } catch (err: unknown) {
       if (isApiError(err) && err.status === 404) return null;

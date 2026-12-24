@@ -1,11 +1,12 @@
 import { describe, expect, test } from 'bun:test';
-import type { UsageRow } from '@/services/api/usageHistory';
+import { normalizeUsageRows, type UsageRow } from '@/services/api/usageHistory';
 import {
   ALL_ACCOUNTS,
   accountOptions,
   byAccount,
   byDay,
   byModel,
+  costNote,
   daysOfMonth,
   distinctMaskedNames,
   formatUsd,
@@ -34,6 +35,7 @@ const row = (overrides: Partial<UsageRow>): UsageRow => ({
   cache_write_1h: 40,
   cost_usd: 1,
   unpriced: 0,
+  estimated: 0,
   ...overrides,
 });
 
@@ -132,5 +134,42 @@ describe('distinctMaskedNames', () => {
     expect(names.get('gershy@x.com')).toBe('g•••hy@x.com');
     expect(names.get('gershy_claude@x.com')).toBe('g•••de@x.com');
     expect(names.get('alice@y.com')).toBe('a•••@y.com');
+  });
+});
+
+describe('cost notes', () => {
+  const claude = rowsInScope(rows, ALL_ACCOUNTS);
+
+  test('exact prices need no note', () => {
+    expect(costNote(claude)).toBe('priced');
+  });
+
+  test('an estimated model is called out, and its requests are summed', () => {
+    const withEstimate = [...claude, row({ model: 'claude-fable-5-3', cost_usd: 4, estimated: 3 })];
+    expect(costNote(withEstimate)).toBe('estimated');
+    expect(sumRows(withEstimate).estimated).toBe(3);
+    expect(
+      byModel(withEstimate).find((m) => m.model === 'claude-fable-5-3')?.totals.estimated
+    ).toBe(3);
+  });
+
+  test('Claude usage without any price is not blamed on Codex', () => {
+    const unknownClaude = [...claude, row({ model: 'claude-zephyr-1', cost_usd: 0, unpriced: 2 })];
+    expect(costNote(unknownClaude)).toBe('unpriced_claude');
+    expect(costNote(rowsInScope(rows, scopeKey('codex', 'a@x.com')))).toBe('unpriced');
+  });
+});
+
+describe('usage rows from the server', () => {
+  test('a server that predates estimates reports none', () => {
+    const legacy: Partial<UsageRow> = row({});
+    delete legacy.estimated;
+    const [normalized] = normalizeUsageRows([legacy]);
+    expect(normalized.estimated).toBe(0);
+    expect(normalized.cost_usd).toBe(1);
+  });
+
+  test('anything that is not a list of rows becomes an empty list', () => {
+    expect(normalizeUsageRows(undefined)).toEqual([]);
   });
 });
