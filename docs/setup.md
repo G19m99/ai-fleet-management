@@ -278,6 +278,8 @@ It returns `"strategy":"reset-aware"` and one entry per account under `accounts`
 
 The proxy writes one line per request to `<auth-dir>/usage/YYYY-MM.jsonl`: account, model, and input, output, cache-read and cache-write tokens. The dashboard's **Usage** page shows a month at a time, per account or with all Claude accounts combined. It breaks the month down by model and by day and shows the API-equivalent cost, meaning what the same tokens would cost at Anthropic's standard API prices. Recording is on by default. Turn it off with `observability.usage.usage-history-enabled: false`.
 
+Prices for the models that existed when the proxy was built are built in. When a newer Claude model is used, the proxy reads Anthropic's [pricing page](https://platform.claude.com/docs/en/about-claude/pricing.md), at most once an hour, and saves the prices it finds to `<auth-dir>/usage/prices.json`. Until the page lists that model, its cost is an estimate based on the closest model in the same family, and the Usage page marks it with **≈**. Costs are worked out when the page is opened, so a price learned later also corrects earlier days. The request goes through `proxy-url` when one is set.
+
 To fill in the time before recording started, import Claude Code's transcripts once on the host. The proxy can keep running:
 
 ```powershell
