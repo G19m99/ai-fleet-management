@@ -23,18 +23,26 @@ type tieredPrice struct {
 const fastMultiplier = 2.0
 
 // prices are Anthropic first-party API rates, checked against
-// https://platform.claude.com/docs/en/about-claude/pricing on 2026-11-05.
+// https://platform.claude.com/docs/en/about-claude/pricing on 2026-12-24.
 // Cache writes are 1.25x (5m) and 2x (1h) of base input; cache reads are
-// 0.1x, except 0.025x on Fable 5.1 / Mythos 5.1 and 0.05x on Opus 5.5 / Sonnet 5.5.
+// 0.1x, except 0.025x on Fable / Mythos 5.1 and 5.2, and 0.05x on
+// Opus / Sonnet 5.5 and 5.6.
+//
+// A model missing from this table is counted at $0 (see Cost), so every new
+// Claude model needs a row here before its usage shows a cost.
 var prices = map[string]tieredPrice{
+	"claude-fable-5-2":  {Base: Price{8, 10, 16, 0.20, 40}},
+	"claude-mythos-5-2": {Base: Price{8, 10, 16, 0.20, 40}},
 	"claude-fable-5-1":  {Base: Price{10, 12.5, 20, 0.25, 50}},
 	"claude-mythos-5-1": {Base: Price{10, 12.5, 20, 0.25, 50}},
 	"claude-fable-5":    {Base: Price{10, 12.5, 20, 1, 50}},
+	"claude-opus-5-6":   {Base: Price{4, 5, 8, 0.20, 20}},
 	"claude-opus-5-5":   {Base: Price{4, 5, 8, 0.20, 20}},
 	"claude-opus-5":     {Base: Price{5, 6.25, 10, 0.50, 25}},
 	"claude-opus-4-8":   {Base: Price{5, 6.25, 10, 0.50, 25}},
 	"claude-opus-4-7":   {Base: Price{5, 6.25, 10, 0.50, 25}},
 	"claude-opus-4-6":   {Base: Price{5, 6.25, 10, 0.50, 25}},
+	"claude-sonnet-5-6": {Base: Price{2, 2.5, 4, 0.10, 10}},
 	"claude-sonnet-5-5": {Base: Price{2, 2.5, 4, 0.10, 10}},
 	"claude-sonnet-5":   {Base: Price{2, 2.5, 4, 0.20, 10}},
 	"claude-sonnet-4-6": {Base: Price{3, 3.75, 6, 0.30, 15}},
@@ -48,9 +56,12 @@ var prices = map[string]tieredPrice{
 
 // fastModels offer fast mode at fastMultiplier times the standard price.
 var fastModels = map[string]bool{
-	"claude-opus-5-5": true,
-	"claude-opus-5":   true,
-	"claude-opus-4-8": true,
+	"claude-fable-5-2":  true,
+	"claude-mythos-5-2": true,
+	"claude-opus-5-6":   true,
+	"claude-opus-5-5":   true,
+	"claude-opus-5":     true,
+	"claude-opus-4-8":   true,
 }
 
 var dateSuffixRE = regexp.MustCompile(`-\d{8}$`)
