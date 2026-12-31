@@ -58,15 +58,22 @@ var claudeCodeSubclientByEntrypoint = map[string]string{
 	"ssh-remote":                "claude-ssh-remote",
 	"claude-coworker":           "claude-coworker",
 	"claude-coworker-terminal":  "claude-coworker-terminal",
+	"t3-code":                   "claude-code-t3",
 }
 
 // Only product surfaces with verified 2.1.220 wire behavior are eligible for
 // pass-through. Other first-party-looking entrypoints are cloaked until their
 // CPA-reachable request shape has been captured and reviewed.
+//
+// t3-code is T3 Code launching the installed Claude Code binary through the
+// Agent SDK (captured 2026-12-31 on 2.1.358). It sends the same strong signals
+// as sdk-cli, so it keeps its own version and entrypoint. Relabelling it as the
+// CLI baseline made upstream refuse models that need a newer Claude Code.
 var nativeClaudeEntrypoints = map[string]bool{
 	"cli":           true,
 	"sdk-cli":       true,
 	"claude-vscode": true,
+	"t3-code":       true,
 }
 
 type claudeCodeHelperShape uint8
