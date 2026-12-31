@@ -1221,6 +1221,61 @@ func TestClaudeExecutor_AgentSDKEntrypointWithStrongSignalsUsesCLICloak(t *testi
 	}
 }
 
+// T3 Code runs the real Claude Code binary. Relabelling it as the older CLI
+// baseline made upstream refuse models that need a newer Claude Code, even
+// though the client itself was new enough.
+func TestClaudeExecutor_T3CodeKeepsItsOwnVersionAndEntrypoint(t *testing.T) {
+	const (
+		userAgent = "claude-cli/2.1.358 (external, t3-code, agent-sdk/0.3.326)"
+		userID    = `{"device_id":"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc","account_uuid":"","session_id":"33333333-4444-4555-8666-777777777777"}`
+	)
+	var seenBody []byte
+	var seenHeaders http.Header
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seenBody, _ = io.ReadAll(r.Body)
+		seenHeaders = r.Header.Clone()
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":"msg_1","type":"message","model":"claude-fable-5-2","role":"assistant","content":[{"type":"text","text":"ok"}],"usage":{"input_tokens":1,"output_tokens":1}}`))
+	}))
+	defer server.Close()
+
+	payload := []byte(`{"model":"claude-fable-5-2","system":[{"type":"text","text":"x-anthropic-billing-header: cc_version=2.1.358.272; cc_entrypoint=t3-code;"}],"messages":[{"role":"user","content":"x"}],"metadata":{"user_id":` + fmt.Sprintf("%q", userID) + `}}`)
+	executor := NewClaudeExecutor(&config.Config{})
+	auth := &cliproxyauth.Auth{
+		Attributes: map[string]string{
+			"api_key":  "sk-ant-oat-t3-code",
+			"base_url": server.URL,
+		},
+		Metadata: map[string]any{
+			"account_uuid":      "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+			"claude_device_ids": []string{strings.Repeat("0", 64)},
+		},
+	}
+	_, errExecute := executor.Execute(context.Background(), auth, cliproxyexecutor.Request{
+		Model:   "claude-fable-5-2",
+		Payload: payload,
+	}, cliproxyexecutor.Options{
+		SourceFormat:    sdktranslator.FormatClaude,
+		OriginalRequest: payload,
+		Headers: http.Header{
+			"User-Agent":     {userAgent},
+			"X-App":          {"cli"},
+			"Anthropic-Beta": {"claude-code-20250219"},
+		},
+	})
+	if errExecute != nil {
+		t.Fatalf("Execute() error = %v", errExecute)
+	}
+
+	if got := seenHeaders.Get("User-Agent"); got != userAgent {
+		t.Fatalf("User-Agent = %q, want the client's own %q", got, userAgent)
+	}
+	billing := gjson.GetBytes(seenBody, "system.0.text").String()
+	if !strings.Contains(billing, "cc_version=2.1.358.") || !strings.Contains(billing, "cc_entrypoint=t3-code;") {
+		t.Fatalf("billing attribution = %q, want T3 Code's own version and entrypoint", billing)
+	}
+}
+
 func TestClaudeExecutor_ConfirmedVSCodeOAuthPreservesToolNames(t *testing.T) {
 	var seenBody []byte
 	var seenHeaders http.Header
